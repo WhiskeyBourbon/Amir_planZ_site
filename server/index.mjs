@@ -250,14 +250,16 @@ export function createPitwallServer(options = {}) {
   const clientId = options.clientId ?? process.env.REDMIST_CLIENT_ID ?? 'api-planz';
   const clientSecret = options.clientSecret ?? process.env.REDMIST_CLIENT_SECRET ?? '';
   const grafanaUrl = (options.grafanaUrl ?? process.env.GRAFANA_URL ?? '').trim();
+  const lapTimerUrl = (options.lapTimerUrl ?? process.env.LAP_TIMER_URL ?? '').trim().replace(/\/+$/, '');
   const basicUser = options.basicAuthUser ?? process.env.PITWALL_BASIC_AUTH_USER ?? '';
   const basicPass = options.basicAuthPass ?? process.env.PITWALL_BASIC_AUTH_PASS ?? '';
   const enableSharedState = options.sharedState ?? process.env.PITWALL_SHARED_STATE !== 'false';
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
   const redmist = createRedMistClient({
     clientId,
     clientSecret,
-    fetchImpl: options.fetchImpl ?? globalThis.fetch,
+    fetchImpl,
   });
   const stateStore = enableSharedState ? createStateStore(dataDir) : null;
 
@@ -304,13 +306,14 @@ export function createPitwallServer(options = {}) {
           ok: true,
           redmistConfigured: redmist.configured(),
           sharedState: Boolean(stateStore),
+          lapTimerEnabled: Boolean(lapTimerUrl),
         });
         return;
       }
 
       if (!checkBasicAuth(req, res)) return;
 
-      // App runtime configuration (Grafana URL, shared-state toggle)
+      // App runtime configuration (Grafana URL, shared-state toggle, lap timer bridge)
       if (pathname === '/api/config') {
         if (req.method !== 'GET') {
           sendJson(res, 405, { error: 'Method not allowed' });
@@ -320,7 +323,45 @@ export function createPitwallServer(options = {}) {
           selfHosted: true,
           grafanaUrl,
           sharedState: Boolean(stateStore),
+          lapTimerEnabled: Boolean(lapTimerUrl),
         });
+        return;
+      }
+
+      // Proxy to internal race-lap-timer HTTP control API (Start/Stop/Reset/Track)
+      if (pathname.startsWith('/api/laptimer/')) {
+        if (!lapTimerUrl) {
+          sendJson(res, 503, { error: 'Lap timer control is not configured (set LAP_TIMER_URL).' });
+          return;
+        }
+        const action = pathname.slice('/api/laptimer/'.length);
+        const isStatus = action === 'status' && req.method === 'GET';
+        const isPostAction = ['start', 'stop', 'reset', 'track'].includes(action) && req.method === 'POST';
+        if (!isStatus && !isPostAction) {
+          sendJson(res, action === 'status' || ['start', 'stop', 'reset', 'track'].includes(action) ? 405 : 404, {
+            error: 'Invalid lap timer action or method.',
+          });
+          return;
+        }
+        let body;
+        if (isPostAction) {
+          body = await readBody(req, 16_384);
+        }
+        let upstreamResp;
+        try {
+          upstreamResp = await fetchImpl(`${lapTimerUrl}/${action}`, {
+            method: req.method,
+            headers: isPostAction ? { 'Content-Type': 'application/json' } : undefined,
+            body: isPostAction ? body || '{}' : undefined,
+            redirect: 'error',
+            signal: AbortSignal.timeout(5000),
+          });
+        } catch {
+          sendJson(res, 502, { error: 'Lap timer container unreachable. Check race-lap-timer on plexserver.' });
+          return;
+        }
+        const data = await upstreamResp.json().catch(() => ({ error: 'Invalid response from lap timer.' }));
+        sendJson(res, upstreamResp.status, data);
         return;
       }
 

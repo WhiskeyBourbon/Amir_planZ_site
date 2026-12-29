@@ -25,6 +25,7 @@ cp .env.example pitwall.env
 Edit `pitwall.env` (git-ignored):
 - `REDMIST_CLIENT_SECRET`: your `api-planz` OAuth secret (same secret used in `redmist.env`).
 - `GRAFANA_URL`: `https://grafana.whiskeybourbon.me` (shows the 1-click **Live Telemetry (Grafana) ↗** button in the Pitwall header).
+- `LAP_TIMER_URL`: `http://race-lap-timer:8090` (enables the live **GPS Lap Timer** status + **Start / Pause / Reset / Track** buttons backed by `z34-telemetry-kit/docker/lap-timer`).
 - `PITWALL_SHARED_STATE=true`: persists crew fuel/stint edits to `/data/pitwall-state.json` so every pit-wall laptop, tablet, and phone stays synced automatically.
 - `PITWALL_BASIC_AUTH_USER` / `PITWALL_BASIC_AUTH_PASS`: optional built-in HTTP Basic Auth if SWAG does not already enforce Authelia/Authentik/`.htpasswd`.
 

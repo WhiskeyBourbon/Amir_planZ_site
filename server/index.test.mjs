@@ -30,6 +30,7 @@ test('healthz, config, static assets, and path traversal guard', async () => {
       ok: true,
       redmistConfigured: false,
       sharedState: true,
+      lapTimerEnabled: false,
     });
 
     r = await fetch(`${baseUrl}/api/config`);
@@ -38,7 +39,11 @@ test('healthz, config, static assets, and path traversal guard', async () => {
       selfHosted: true,
       grafanaUrl: 'https://grafana.whiskeybourbon.me',
       sharedState: true,
+      lapTimerEnabled: false,
     });
+
+    r = await fetch(`${baseUrl}/api/laptimer/status`);
+    assert.equal(r.status, 503);
 
     r = await fetch(`${baseUrl}/`);
     assert.equal(r.status, 200);
@@ -167,6 +172,61 @@ test('RedMist proxy authenticates server-side without leaking secrets or tokens'
     const snap = JSON.parse(raw);
     assert.equal(snap.session.cars[0].number, '310');
     assert.equal(snap.session.cars[0].overall, 5);
+  } finally {
+    await close();
+  }
+});
+
+test('Lap Timer proxy forwards status, start, stop, and reset cleanly', async () => {
+  const seen = [];
+  const mockFetch = async (url, opts) => {
+    seen.push({ url: String(url), method: opts.method, body: opts.body });
+    if (String(url).endsWith('/status')) {
+      return Response.json({ running: true, mode: 'auto', activeTrack: 'cota', mqttConnected: true, cars: {} });
+    }
+    if (String(url).endsWith('/stop')) {
+      return Response.json({ running: false, mode: 'auto', activeTrack: 'cota', mqttConnected: true, cars: {} });
+    }
+    if (String(url).endsWith('/start')) {
+      return Response.json({ running: true, mode: 'fixed', activeTrack: 'cota', mqttConnected: true, cars: {} });
+    }
+    if (String(url).endsWith('/reset')) {
+      return Response.json({ running: true, mode: 'fixed', activeTrack: 'cota', mqttConnected: true, cars: {} });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const { baseUrl, close } = await startTestServer({
+    lapTimerUrl: 'http://race-lap-timer:8090',
+    fetchImpl: mockFetch,
+  });
+  try {
+    let r = await fetch(`${baseUrl}/api/config`);
+    assert.equal((await r.json()).lapTimerEnabled, true);
+
+    r = await fetch(`${baseUrl}/api/laptimer/status`);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).activeTrack, 'cota');
+
+    r = await fetch(`${baseUrl}/api/laptimer/stop`, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).running, false);
+
+    r = await fetch(`${baseUrl}/api/laptimer/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track: 'cota' }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).mode, 'fixed');
+
+    r = await fetch(`${baseUrl}/api/laptimer/reset`, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 200);
+
+    // Reject unknown action
+    r = await fetch(`${baseUrl}/api/laptimer/reboot`, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 404);
+    assert.equal(seen.length, 4);
   } finally {
     await close();
   }
