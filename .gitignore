@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+
+# Local Worker data and secret files
+.dev.vars
+.dev.vars.*
+.wrangler/
