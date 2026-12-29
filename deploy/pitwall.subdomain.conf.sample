@@ -1,0 +1,69 @@
+# LinuxServer SWAG subdomain reverse proxy config for Plan Z Pitwall
+#
+# Deployment steps on plexserver:
+#   1. In Cloudflare DNS for whiskeybourbon.me, add a CNAME record:
+#        Name: pitwall   Target: whiskeybourbon.me (or your A/CNAME apex)
+#      (If SWAG uses wildcard cert CERTVALIDATION=dns + SUBDOMAINS=wildcard,
+#       no SWAG cert rebuild is needed; otherwise add 'pitwall' to SUBDOMAINS.)
+#   2. Copy this file into SWAG's proxy-confs folder:
+#        cp deploy/pitwall.subdomain.conf.sample \
+#           /path/to/swag/config/nginx/proxy-confs/pitwall.subdomain.conf
+#   3. Ensure both `swag` and `plan-z-pitwall` share the same Docker network.
+#   4. Enable ONE authentication method below (Authelia, Authentik, htpasswd,
+#      or PITWALL_BASIC_AUTH_USER/PASS in pitwall.env) so your RedMist API
+#      credentials are never exposed publicly!
+#   5. Restart SWAG: `docker restart swag`
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+
+    server_name pitwall.*;
+
+    include /config/nginx/ssl.conf;
+
+    client_max_body_size 4M;
+
+    # --- OPTION 1: Authelia (uncomment if you run Authelia with SWAG) ---
+    # include /config/nginx/authelia-server.conf;
+
+    # --- OPTION 2: Authentik (uncomment if you run Authentik with SWAG) ---
+    # include /config/nginx/authentik-server.conf;
+
+    location / {
+        # --- OPTION 1: Authelia ---
+        # include /config/nginx/authelia-location.conf;
+
+        # --- OPTION 2: Authentik ---
+        # include /config/nginx/authentik-location.conf;
+
+        # --- OPTION 3: SWAG built-in HTTP Basic Auth (.htpasswd) ---
+        # Create password file inside SWAG container:
+        #   docker exec -it swag htpasswd -c /config/nginx/.htpasswd_pitwall crew
+        # auth_basic "Plan Z Pitwall";
+        # auth_basic_user_file /config/nginx/.htpasswd_pitwall;
+
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+        set $upstream_app plan-z-pitwall;
+        set $upstream_port 8080;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+    }
+
+    # Disable caching on API calls and forward real client info
+    location /api/ {
+        # Keep the same auth block active here if using Authelia/Authentik/htpasswd!
+        # include /config/nginx/authelia-location.conf;
+        # auth_basic "Plan Z Pitwall";
+        # auth_basic_user_file /config/nginx/.htpasswd_pitwall;
+
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+        set $upstream_app plan-z-pitwall;
+        set $upstream_port 8080;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+        proxy_buffering off;
+    }
+}

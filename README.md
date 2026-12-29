@@ -5,38 +5,67 @@ Source export of Plan Z Pitwall v7 (December 2026), for GitHub collaboration and
 ## Project layout
 
 - `web/index.html`, `web/style.css`: interface and styling.
-- `web/app.js`: dashboard state, race timing, pit strategy, driver and analytics UI.
+- `web/app.js`: dashboard state, race timing, pit strategy, driver and analytics UI, and multi-device pitwall state sync.
 - `web/core.js`: time formatting and strategy-model functions.
-- `worker/index.js`: authenticated Red Mist API proxy and secure credential storage.
-- `drizzle/`: database schema migrations.
-- `worker/*.test.js`: tests.
-- `scripts/build.mjs`: builds the Worker with embedded web assets into `dist/server/index.js`.
+- `server/index.mjs`: zero-dependency Node.js 22 self-hosted server (static assets, Red Mist API proxy, `/api/state` shared persistence, optional Basic Auth, `/healthz`).
+- `Dockerfile`, `docker-compose.yml`, `deploy/pitwall.subdomain.conf.sample`: `plexserver` Docker + LinuxServer SWAG deployment files.
+- `worker/index.js`: original Cloudflare Worker entry point (kept intact for upstream compatibility).
+- `drizzle/`: database schema migrations (Cloudflare D1 mode only).
+- `worker/*.test.js`, `server/*.test.mjs`: unit tests.
+- `scripts/build.mjs`: builds the Cloudflare Worker with embedded web assets into `dist/server/index.js`.
+
+## Self-Hosting with Docker + SWAG + Cloudflare DNS (`plexserver`)
+
+### 1. Configure Secrets (`pitwall.env`)
+
+```sh
+cp .env.example pitwall.env
+```
+
+Edit `pitwall.env` (git-ignored):
+- `REDMIST_CLIENT_SECRET`: your `api-planz` OAuth secret (same secret used in `redmist.env`).
+- `GRAFANA_URL`: `https://grafana.whiskeybourbon.me` (shows the 1-click **Live Telemetry (Grafana) ↗** button in the Pitwall header).
+- `PITWALL_SHARED_STATE=true`: persists crew fuel/stint edits to `/data/pitwall-state.json` so every pit-wall laptop, tablet, and phone stays synced automatically.
+- `PITWALL_BASIC_AUTH_USER` / `PITWALL_BASIC_AUTH_PASS`: optional built-in HTTP Basic Auth if SWAG does not already enforce Authelia/Authentik/`.htpasswd`.
+
+> **Security:** Never expose `pitwall.whiskeybourbon.me` publicly without authentication enabled (either in SWAG or via `PITWALL_BASIC_AUTH_*`), or external callers could use your `api-planz` Red Mist quota.
+
+### 2. Match Your SWAG Docker Network & Launch
+
+Check which Docker network SWAG uses on `plexserver`:
+
+```sh
+docker inspect swag --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+```
+
+Update `networks.swag-proxy.name` in `docker-compose.yml` to match (e.g., `proxynet`, `swag_default`, or `lsio`), then launch:
+
+```sh
+docker compose up -d --build
+docker logs -f plan-z-pitwall
+```
+
+### 3. Cloudflare DNS + SWAG Proxy Config
+
+1. **Cloudflare DNS:** Add a `CNAME` record for `pitwall` pointing to `whiskeybourbon.me` (matching how `grafana` is configured; if SWAG uses wildcard DNS-01 cert validation with Cloudflare, SSL works automatically—otherwise add `pitwall` to SWAG's `SUBDOMAINS` env var).
+2. **SWAG Proxy Conf:** Copy `deploy/pitwall.subdomain.conf.sample` into SWAG's `config/nginx/proxy-confs/pitwall.subdomain.conf`, uncomment your chosen auth method (or keep `PITWALL_BASIC_AUTH_*` set in `pitwall.env`), and restart SWAG:
+   ```sh
+   docker restart swag
+   ```
 
 ## Build and test
 
-Use a recent Node.js release (Node.js 24 was used to validate this export).
+Use Node.js 22+ (no `npm install` required—zero third-party dependencies):
 
 ```sh
 npm test
-npm run build
+npm start        # runs self-hosted Node server locally on http://localhost:8080
+npm run build    # optional: builds Cloudflare Worker bundle in dist/server/index.js
 ```
-
-No package dependencies are required for these commands.
 
 For a frontend-only local preview, serve the `web/` folder over HTTP (for example, `python -m http.server 8000` from that folder). Demo/manual mode does not require live credentials. Red Mist status and timing endpoints will not work with a static server.
 
-## Integrating the live backend
+## Integrating the Cloudflare Worker backend (legacy / optional)
 
-The published app previously ran as a Cloudflare Worker using a ChatGPT Sites-managed identity and D1 database. This export excludes the original hosting project ID, runtime data, session state, and credentials. GitHub Pages alone cannot run the backend.
+The original app ran as a Cloudflare Worker using a ChatGPT Sites-managed identity (`oai-authenticated-user-id`) and D1 database (`drizzle/`). **Do not trust a client-supplied `oai-authenticated-user-id` header outside that platform.** The Docker server in `server/index.mjs` replaces that boundary with server-side `REDMIST_CLIENT_SECRET` + SWAG/Basic Auth protection.
 
-For another deployment, configure the Worker entry point, a D1 binding named `DB`, and apply the SQL migration in `drizzle/`. Integrate trusted authentication with the existing site's login system. The current Worker uses a hosting-injected `oai-authenticated-user-id` header; **do not trust a client-supplied version of that header on another host.** Replace or protect this identity boundary before enabling the API.
-
-Use server-side secrets: `REDMIST_CLIENT_SECRET` for a centrally managed credential, or `REDMIST_STORAGE_KEY` (a base64-encoded 32-byte random AES key) with D1 for encrypted per-user credential setup. The OAuth client ID in the source is `api-planz`; confirm authorization for the intended deployment and organization. Never commit a real client secret, storage key, access token, or database export.
-
-Test live event and timing permissions on a real event after integration. The race strategy output is an estimate, not a guaranteed pit-release position.
-
-## GitHub collaboration
-
-Create a private repository and upload the extracted files (not the ZIP itself). Invite your collaborator or create an integration branch in their repository. Use a pull request so both projects can be merged after review, particularly around login, backend routing, persistence, and deployment.
-
-This export does not alter the existing hosted Pitwall.

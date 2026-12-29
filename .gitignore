@@ -8,3 +8,5 @@ dist/
 .dev.vars
 .dev.vars.*
 .wrangler/
+pitwall.env
+data/

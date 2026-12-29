@@ -1,0 +1,11 @@
+.git
+.gitignore
+dist
+data
+node_modules
+pitwall.env
+.env
+*.test.js
+*.test.mjs
+deploy
+README.md

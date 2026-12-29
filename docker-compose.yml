@@ -1,0 +1,25 @@
+services:
+  plan-z-pitwall:
+    build: .
+    container_name: plan-z-pitwall
+    restart: unless-stopped
+    env_file:
+      - pitwall.env
+    volumes:
+      - pitwall-data:/data
+    # Expose only to Docker network (SWAG reverse proxy) by default.
+    # Uncomment for direct LAN testing without SWAG:
+    # ports:
+    #   - "8085:8080"
+    networks:
+      - swag-proxy
+
+volumes:
+  pitwall-data:
+
+networks:
+  # Replace 'swag-proxy' with the exact Docker network name your SWAG container uses
+  # (check with: docker inspect swag --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}')
+  swag-proxy:
+    external: true
+    name: proxynet
