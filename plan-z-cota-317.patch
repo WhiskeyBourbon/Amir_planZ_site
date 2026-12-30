@@ -1,0 +1,257 @@
+diff --git a/README.md b/README.md
+index f3c0787..702973f 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,10 @@
+ # Plan Z Pitwall
+ 
+-Source export of Plan Z Pitwall v7 (December 2026), for GitHub collaboration and integration into another site. The dashboard supports independent strategies for cars #310 and #311, manual/demo mode, Red Mist timing, driver stints, and race analytics.
++Self-hosted Plan Z Pitwall (December 2026), for GitHub collaboration and integration into another site. The dashboard supports independent strategies for cars #317 and #311, manual/demo mode, Red Mist timing, driver stints, and race analytics.
++
++## COTA EC timing
++
++Load the events and confirm Rival Rampage at COTA, ID 627. Press **Start automatic updates**. If the event is missing, enter 627 under **Connect by Red Mist event ID**. Check both car numbers and class positions before relying on the estimates. Fuel remaining is entered by the crew. Previous #310 timing history stays separate from #317.
+ 
+ ## Project layout
+ 
+@@ -69,4 +73,3 @@ For a frontend-only local preview, serve the `web/` folder over HTTP (for exampl
+ ## Integrating the Cloudflare Worker backend (legacy / optional)
+ 
+ The original app ran as a Cloudflare Worker using a ChatGPT Sites-managed identity (`oai-authenticated-user-id`) and D1 database (`drizzle/`). **Do not trust a client-supplied `oai-authenticated-user-id` header outside that platform.** The Docker server in `server/index.mjs` replaces that boundary with server-side `REDMIST_CLIENT_SECRET` + SWAG/Basic Auth protection.
+-
+diff --git a/server/index.mjs b/server/index.mjs
+index 6602fed..c6627a3 100644
+--- a/server/index.mjs
++++ b/server/index.mjs
+@@ -149,14 +149,14 @@ function createRedMistClient({ clientId, clientSecret, fetchImpl = globalThis.fe
+     if (!Array.isArray(d)) throw new ApiError(502, 'Unexpected live event list.');
+     return d
+       .map((e) => ({
+-        id: e.eid ?? e.eventId ?? e.EventId,
++        id: Number(e.eid ?? e.eventId ?? e.EventId),
+         name: e.en ?? e.eventName ?? e.EventName,
+         organizer: e.on ?? e.organizationName ?? e.OrganizationName,
+         track: e.t ?? e.trackName ?? e.TrackName,
+         date: e.ed ?? e.eventDate ?? e.EventDate,
+         simulation: e.sim === true,
+       }))
+-      .filter((e) => Number.isInteger(e.id) && typeof e.name === 'string');
++      .filter((e) => Number.isSafeInteger(e.id) && e.id > 0 && typeof e.name === 'string');
+   }
+ 
+   async function loadSnapshot(eventId) {
+diff --git a/web/app.js b/web/app.js
+index 7a2ad4c..0fa9aa5 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -1,14 +1,15 @@
+-import {time,lapTime,parse,feedTime,avg,clean,green,gap,predict} from './core.js';
+-const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), pos=n=>n>0?'P'+n:'—', fmt=n=>n==null?'—':time(n), now=()=>Date.now(), iso=t=>new Date(t).toLocaleTimeString(), defaults=()=>({fuel:'',reserve:'05:00',actual:'05:00',minimum:'05:00',bypass:'00:25',type:'fuel',wait:5,scope:'overall',position:'',classPosition:'',laps:'',pace:'',driver:'',target:'carAvg',custom:''});
+-const baseCars=[{number:'310',model:'Red Nissan 370Z',color:'#ff655b'},{number:'311',model:'Blue Nissan 350Z',color:'#65a9ff'}];
+-let store={cars:baseCars,backup:{number:'',model:''},settings:{},roster:[],sessions:{},rules:'ChampCar'};try{const v=JSON.parse(localStorage.getItem('planz-v7')||'null');if(v)store={...store,...v}}catch{}
++import {time,lapTime,parse,feedTime,avg,clean,green,gap,predict,preferredEvent,migrateTeam} from './core.js';
++const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), pos=n=>n>0?'P'+n:'—', fmt=n=>n==null?'—':time(n), now=()=>Date.now(), iso=t=>new Date(t).toLocaleTimeString(), defaults=()=>({fuel:'',reserve:'05:00',actual:'05:00',minimum:'05:00',bypass:'00:25',type:'fuel',wait:5,scope:'class',position:'',classPosition:'',laps:'',pace:'',driver:'',target:'carAvg',custom:''});
++const baseCars=[{number:'317',model:'Red Nissan 370Z',color:'#ff655b'},{number:'311',model:'Blue Nissan 350Z',color:'#65a9ff'}];
++let store={cars:baseCars.map(c=>({...c})),backup:{number:'',model:''},settings:{},roster:[],sessions:{},rules:'ChampCar'};try{const v=JSON.parse(localStorage.getItem('planz-v7')||'null');if(v)store={...store,...v}}catch{}
+ if(store.demoPrior){for(const [n,s] of Object.entries(store.demoPrior))store.settings[n]=s;delete store.demoPrior;delete store.sessions.demo}
++migrateTeam(store);
+ let mode='manual', session=null, key='manual', lastSuccess=0, timer=null, running=false, requestVersion=0, lastError='', currentTab='strategy', selectedEvent='', sharedState=false, stateUpdatedAt=Number(localStorage.getItem('planz-v7-ts')||'0')||0, pushTimer=null;
+ const data=()=>store.sessions[key]??=( {laps:{},pit:{},state:{},flags:[],stints:[],active:{},fuel:[],manual:[]} );
+ const settings=c=>store.settings[c.number]??=defaults();
+ function setSyncBadge(s){const el=$('syncState');if(el)el.textContent=s?'· '+s:''}
+-function pushState(){if(!sharedState||mode==='demo')return;clearTimeout(pushTimer);pushTimer=setTimeout(async()=>{try{const r=await fetch('/api/state',{method:'PUT',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({updatedAt:stateUpdatedAt,store})});const d=await r.json().catch(()=>({}));if(r.status===409&&d.store&&d.updatedAt>stateUpdatedAt){store={...store,...d.store};stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7',JSON.stringify(store));localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}render();setSyncBadge('Synced from pitwall')}else if(r.ok&&d.updatedAt){stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}setSyncBadge('Pitwall synced')}}catch{setSyncBadge('Local only')}},350)}
+-async function pullState(){if(!sharedState||mode==='demo')return;try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(d?.store&&d.updatedAt>stateUpdatedAt){store={...store,...d.store};stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7',JSON.stringify(store));localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}$('rules').value=store.rules;$('manualFieldSize').value=store.manualFieldSize||'';if(mode==='manual')$('remaining').value=store.manualRemaining||'';$('backupNo').value=store.backup?.number||'';$('backupModel').value=store.backup?.model||'';render()}setSyncBadge('Pitwall synced')}catch{}}
++function pushState(){if(!sharedState||mode==='demo')return;clearTimeout(pushTimer);pushTimer=setTimeout(async()=>{try{const r=await fetch('/api/state',{method:'PUT',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({updatedAt:stateUpdatedAt,store})});const d=await r.json().catch(()=>({}));if(r.status===409&&d.store&&d.updatedAt>stateUpdatedAt){store=migrateTeam({...store,...d.store,teamRevision:d.store.teamRevision});stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7',JSON.stringify(store));localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}render();setSyncBadge('Synced from pitwall')}else if(r.ok&&d.updatedAt){stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}setSyncBadge('Pitwall synced')}}catch{setSyncBadge('Local only')}},350)}
++async function pullState(){if(!sharedState||mode==='demo')return;try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(d?.store&&d.updatedAt>stateUpdatedAt){store=migrateTeam({...store,...d.store,teamRevision:d.store.teamRevision});stateUpdatedAt=d.updatedAt;try{localStorage.setItem('planz-v7',JSON.stringify(store));localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}$('rules').value=store.rules;$('manualFieldSize').value=store.manualFieldSize||'';if(mode==='manual')$('remaining').value=store.manualRemaining||'';$('backupNo').value=store.backup?.number||'';$('backupModel').value=store.backup?.model||'';render()}setSyncBadge('Pitwall synced')}catch{}}
+ function save(sync=true){try{localStorage.setItem('planz-v7',JSON.stringify(store))}catch{$('message').textContent='Local storage full or unavailable; export records before leaving.'}if(sync){stateUpdatedAt=now();try{localStorage.setItem('planz-v7-ts',String(stateUpdatedAt))}catch{}pushState()}}
+ function setMsg(s){$('message').textContent=s}
+ function liveFresh(){return mode==='live'&&session&&session.live&&!session.practice&&!session.simulation&&!session.archived&&green(session.flag)&&now()-lastSuccess<30000&&Number.isFinite(Date.parse(session.updated))&&now()-Date.parse(session.updated)<90000&&!lastError}
+@@ -19,7 +20,7 @@ function pace(r){return r?(avg(clean(history(r.number),5))??(!r.inPit&&!r.lapInc
+ function pitStats(r,o){const arr=data().pit[r.number]||[],stints=arr.filter(x=>Number.isFinite(x.lap)).slice(-4),intervals=stints.slice(1).map((v,i)=>v.lap-stints[i].lap).filter(n=>n>0),length=intervals.length>=2?avg(intervals):null,last=stints.at(-1);return {count:arr.length,last:last?.lap??r.pitLap??null,duration:last?.duration??(r.pitDurationMs>0?r.pitDurationMs/1000:null),length,nextPit:length&&o&&Number.isFinite(r.laps)&&last?Math.round(o.laps+(last.lap+length-r.laps)):null}}
+ function relative(c,r){let o=own(c);return mode==='live'?gap(o,r,settings(c).scope,pace(o)):r.number===c.number?0:parse(r['gap'+c.number])}
+ function fieldRivals(c){let o=own(c),s=settings(c);return field().filter(r=>r.number!==c.number&&(s.scope!=='class'||(mode==='live'?o?.class&&r.class===o.class:r.classPosition>0))).map(r=>{const p=pitStats(r,o);return {...r,gap:relative(c,r),pace:pace(r),nextPit:p.nextPit,pitLoss:p.duration==null?0:Math.max(0,p.duration-(parse(s.bypass)||0))}})}
+-function result(c){let r=fieldRivals(c),o=own(c),scope=settings(c).scope,rank=scope==='class'?'classPosition':'overall';if(mode!=='live'&&scope==='overall'){let size=Math.min(500,Number($('manualFieldSize').value)||field().length);const ranks=new Set([o?.[rank],...r.map(x=>x[rank])]);for(let i=1;i<=size;i++)if(!ranks.has(i))r.push({[rank]:i,gap:null,pace:null})}return predict({own:o,rivals:r,settings:settings(c),remaining:parse($('remaining').value),ready:mode==='live'?(liveFresh()&&(scope!=='class'||!!o?.class)):$('manualFlag').value==='green',pace:pace(own(c)),scope:settings(c).scope})}
++function result(c){let r=fieldRivals(c),o=own(c),scope=settings(c).scope,rank=scope==='class'?'classPosition':'overall';if(mode!=='live'&&scope==='overall'){let size=Math.min(500,Number($('manualFieldSize').value)||field().length);const ranks=new Set([o?.[rank],...r.map(x=>x[rank])]);for(let i=1;i<=size;i++)if(!ranks.has(i))r.push({[rank]:i,gap:null,pace:null})}return predict({own:o,rivals:r,settings:settings(c),remaining:parse($('remaining').value),ready:mode==='live'?(liveFresh()&&!!o&&!o.stale&&(scope!=='class'||!!o?.class)):$('manualFlag').value==='green',pace:pace(own(c)),scope:settings(c).scope})}
+ const opt=(value,label,selected)=>'<option value="'+esc(value)+'" '+(String(value)===String(selected)?'selected':'')+'>'+esc(label)+'</option>';
+ const metric=(label,v)=>'<div class="metric"><small>'+esc(label)+'</small><b>'+esc(v)+'</b></div>';
+ const input=(n,k,label,value,placeholder='',type='text')=>'<label>'+label+'<input data-car="'+esc(n)+'" data-key="'+k+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+placeholder+'"></label>';
+@@ -41,7 +42,7 @@ function driverMetric(c,st){const h=history(c.number).filter(l=>l.at>=st.start&&
+ function renderDrivers(){if($('drivers').contains(document.activeElement)&&['INPUT','SELECT'].includes(document.activeElement.tagName))return;$('roster').innerHTML=store.roster.map(n=>'<span class="badge" style="display:inline-block;margin:4px">'+esc(n)+' <button data-rename="'+esc(n)+'" style="padding:3px;min-height:20px">Edit</button></span>').join('')||'<p class="muted">Add your drivers to begin recording stints.</p>';$('driverCards').innerHTML=store.cars.map(c=>{const s=settings(c),a=data().active[c.number],m=a?driverMetric(c,a):null;return '<article class="car-card" style="--accent:'+c.color+'"><h2>#'+esc(c.number)+' · '+esc(c.model)+'</h2><div class="actions">'+sel(c.number,'driver','Assigned driver',[['','Select driver'],...store.roster.map(n=>[n,n])],s.driver)+'<button data-start="'+esc(c.number)+'">'+(a?'Change driver / start new stint':'Start stint')+'</button><button data-end="'+esc(c.number)+'" '+(!a?'disabled':'')+'>End stint</button></div><p>'+esc(a?'Active: '+a.driver+' · Started '+iso(a.start):'No active stint')+'</p><div class="fields">'+sel(c.number,'target','Delta reference',[['carAvg','Car clean average'],['carBest','Car best lap'],['custom','Custom target'],...store.roster.map(n=>['driver:'+n,n+' average'])],s.target)+input(c.number,'custom','Custom target (M:SS.sss)',s.custom,'02:30.000')+'</div><div class="stats">'+metric('Est. track time',fmt(m?.onTrack))+metric('Recorded laps',m?.laps??'—')+metric('Average clean lap',lapTime(m?.mean))+metric('Best clean lap',lapTime(m?.best))+metric('Consistency (σ)',lapTime(m?.consistency))+metric('Avg delta',m?.delta==null?'—':(m.delta>0?'+':'')+time(m.delta))+metric('Positions gained',m?.positions??'—')+'</div></article>'}).join('');$('stints').innerHTML=table(['Car','Driver','Start','End','Est. track time','Recorded laps','Avg clean','Best','Avg delta','Positions gained'],data().stints.slice().reverse().map(st=>{const c=store.cars.find(c=>c.number===st.car)||{number:st.car},m=driverMetric(c,st);return tr([esc(st.car),esc(st.driver),iso(st.start),iso(st.end),fmt(m.onTrack),m.laps,lapTime(m.mean),lapTime(m.best),fmt(m.delta),m.positions??'—'])}));}
+ function updateSelect(id,options){const el=$(id),v=el.value;el.innerHTML=options.map(([a,b])=>opt(a,b,v)).join('');if(options.some(([a])=>a===v))el.value=v}
+ function renderAnalytics(){if($('analytics').contains(document.activeElement)&&['INPUT','SELECT'].includes(document.activeElement.tagName))return;const options=store.cars.map(c=>[c.number,'#'+c.number+' '+c.model]);updateSelect('analyticsCar',options);updateSelect('fuelCar',options);updateSelect('compareCar',[['','No comparison'],...field().map(r=>[r.number,'#'+r.number+' '+(r.team||'')])]);const n=$('analyticsCar').value,h=history(n),cl=clean(h),win=Number($('rolling').value),other=history($('compareCar').value),rolling=avg(clean(h,win)),comp=avg(clean(other,win)),pits=data().pit[n]||[];const v=h.filter(x=>x.clean).slice(-50),v2=other.filter(x=>x.clean).slice(-50),all=[...v,...v2].map(x=>x.pace).filter(Number.isFinite),min=Math.min(...all),max=Math.max(...all);const line=a=>a.map((x,i)=>((i/Math.max(1,a.length-1))*780+10)+','+(150-(x.pace-min)/Math.max(1,max-min)*130)).join(' ');$('analysisView').innerHTML='<div class="stats">'+metric('Recorded laps',h.length)+metric('Rolling '+win+' clean laps',lapTime(rolling))+metric('Best clean lap',lapTime(cl.length?Math.min(...cl):null))+metric('Clean pace delta vs rival',rolling!=null&&comp!=null?fmt(rolling-comp):'—')+metric('Observed stops',pits.length)+metric('Known pit duration total',pits.some(p=>p.duration!=null)?time(pits.reduce((x,y)=>x+(y.duration||0),0)):'—')+'</div><h3>Clean lap pace · last 50 recorded laps</h3>'+(all.length?'<svg class="plot" viewBox="0 0 800 170" role="img" aria-label="Clean lap pace trend"><polyline fill="none" stroke="#65a9ff" stroke-width="2.5" points="'+line(v)+'"/><polyline fill="none" stroke="#ff9c5c" stroke-width="2.5" points="'+line(v2)+'"/></svg><p class="muted">Blue: selected car · Orange: comparison · Each series uses its last recorded clean laps.</p>':'<p class="muted">No clean laps recorded yet.</p>')+'<h3>Lap / position history</h3><div class="table-wrap">'+table(['Lap','Time','Overall','Class','Gap to team cars (slot order)','Quality','Missed laps'],h.slice().reverse().map(x=>tr([x.lap,lapTime(x.pace),pos(x.overall),pos(x.classPosition),esc((x.gaps||[]).map(fmt).join(' / ')),x.clean?'Clean':'Excluded / unknown',x.missed||0])))+'</div>';$('history').innerHTML='<div class="table-wrap">'+table(['Car','Pit lap','Duration','Source','Observed at'],Object.entries(data().pit).flatMap(([num,ps])=>ps.map(p=>tr([esc(num),p.lap??'—',fmt(p.duration),p.estimated?'Poll estimate':'Provider',iso(p.at)]))))+'</div><h3 style="margin-top:14px">Flag changes</h3>'+table(['Time','Flag'],data().flags.slice().reverse().map(x=>tr([iso(x.at),green(x.flag)?'Green':esc(x.flag??'Unknown')])))+'<p class="muted">Pit duration is not net track time loss; the latter requires a measured bypass reference.</p>';$('fuelHistory').innerHTML=table(['Car','Fuel used (gal)','Track time','Laps','Gal/lap','Gal/hr'],data().fuel.map(x=>tr([esc(x.car),x.used.toFixed(2),time(x.track),x.laps,(x.used/x.laps).toFixed(3),(x.used/x.track*3600).toFixed(2)])))}
+-function render(){$('fieldSizeLabel').hidden=mode==='live';renderCars();if(currentTab==='timing')renderTiming();if(currentTab==='drivers')renderDrivers();if(currentTab==='analytics')renderAnalytics();$('mode').textContent=mode==='live'?'LIVE':mode==='demo'?'DEMO / SIMULATION':'MANUAL';$('clearDemo').hidden=mode!=='demo';$('sessionTitle').textContent=mode==='live'?(session?.eventName||'Waiting for live timing')+(session?.sessionName?' / '+session.sessionName:''):mode==='demo'?'Demonstration · simulated data':'Manual race session';$('dataAge').textContent=mode==='live'&&lastSuccess?'Last received '+time((now()-lastSuccess)/1000)+' ago':''}
++function render(){$('fieldSizeLabel').hidden=mode==='live';renderCars();if(currentTab==='timing')renderTiming();if(currentTab==='drivers')renderDrivers();if(currentTab==='analytics')renderAnalytics();$('mode').textContent=mode==='live'?(lastError?'TIMING ERROR':!session?'CONNECTING':liveFresh()?'LIVE':'CHECK TIMING'):mode==='demo'?'DEMO / SIMULATION':'MANUAL';$('clearDemo').hidden=mode!=='demo';$('sessionTitle').textContent=mode==='live'?(session?.eventName||'Waiting for live timing')+(session?.sessionName?' / '+session.sessionName:''):mode==='demo'?'Demonstration · simulated data':'Manual race session';$('dataAge').textContent=mode==='live'&&lastSuccess?'Last received '+time((now()-lastSuccess)/1000)+' ago':''}
+ async function api(path,options){const res=await fetch('/api/redmist/'+path,{cache:'no-store',...options});const d=await res.json().catch(()=>({}));if(!res.ok)throw Error(d.error||'Request failed (HTTP '+res.status+')');return d}
+ let lapTimerEnabled=false;
+ async function ltReq(action,body){const r=await fetch('/api/laptimer/'+action,{method:body===undefined?'GET':'POST',cache:'no-store',headers:body===undefined?undefined:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Lap timer error (HTTP '+r.status+')');return d}
+@@ -49,17 +50,45 @@ function renderLapTimer(d){if(!$('lapTimerPanel'))return;const trackLabel=d.acti
+ async function refreshLapTimer(){if(!lapTimerEnabled)return;try{renderLapTimer(await ltReq('status'))}catch(e){if($('ltState'))$('ltState').textContent='OFFLINE';if($('ltDetail'))$('ltDetail').textContent=e.message}}
+ async function status(){try{const d=await api('status');$('connectionState').textContent=d.configured?(d.managed?'SERVER CONFIGURED':'CREDENTIAL SAVED'):'NOT CONFIGURED';$('saveSecret').disabled=d.managed||!d.setupAvailable;$('deleteSecret').disabled=d.managed||!d.configured;if($('secretDetails'))$('secretDetails').hidden=Boolean(d.managed);return d}catch(e){$('connectionState').textContent='UNAVAILABLE';setMsg(e.message)}}
+ async function loadConfig(){try{const r=await fetch('/api/config',{cache:'no-store'});if(!r.ok)return;const c=await r.json();if(c.grafanaUrl&&/^https?:\/\//i.test(c.grafanaUrl)){const a=$('grafanaLink');if(a){a.href=c.grafanaUrl;a.hidden=false}}if(c.sharedState){sharedState=true;await pullState()}if(c.lapTimerEnabled&&$('lapTimerPanel')){lapTimerEnabled=true;$('lapTimerPanel').hidden=false;await refreshLapTimer()}}catch{}}
+-async function loadEvents(){try{$('test').disabled=true;const d=await api('events');selectedEvent=$('event').value;updateSelect('event',[['','Select live event'],...d.events.map(e=>[String(e.id),e.name+(e.track?' · '+e.track:'')+(e.simulation?' (simulation)':'')])]);$('connectionState').textContent='EVENT ACCESS OK';setMsg(d.events.length?'Authentication and event-list permissions verified. Select a live event.':'Credentials accepted; event list currently empty. Try when a race or practice is live.');return d}catch(e){$('connectionState').textContent='CONNECTION ERROR';setMsg(e.message)}finally{$('test').disabled=false}}
+-async function refresh(){if(running||mode!=='live')return;running=true;const version=requestVersion,id=$('event').value;try{const d=await api('snapshot?eventId='+encodeURIComponent(id));if(version!==requestVersion)return;session=d.session;key='live:'+session.eventId+':'+session.sessionId;lastSuccess=now();lastError='';if(!session.simulation&&!session.practice){capture(session)}const rem=feedTime(session.remaining);$('remaining').value=rem==null?'':time(rem);$('flag').innerHTML='<strong>'+ (green(session.flag)?'Green':'Non-green / unknown')+'</strong>';$('connectionState').textContent='TIMING ACCESS OK';setMsg('Session snapshot permission verified · '+session.cars.length+' cars · '+(liveFresh()?'Live green flag':'Strategy paused: non-race, non-green or stale timing.'));}catch(e){if(version===requestVersion){lastError=e.message;setMsg(e.message+' · Strategy paused.');$('connectionState').textContent='TIMING ERROR'}}finally{running=false;render()}}
++async function loadEvents(){
++  $('test').disabled=true;
++  try {
++    const {events}=await api('events');
++    const old=$('event').value, target=preferredEvent(events);
++    const options=[['','Select live event'],...events.map(e=>[String(e.id),
++      e.name+(e.track?' · '+e.track:'')+' · ID '+e.id+(e.simulation?' (simulation)':'')])];
++    if(old&&!options.some(([id])=>id===old))options.push([old,'Selected event · ID '+old]);
++    updateSelect('event',options);
++    if(!old&&target)$('event').value=String(target.id);
++    if(mode!=='live'){
++      $('connectionState').textContent='EVENT ACCESS OK';
++      setMsg($('event').value?'Selected event ID '+$('event').value+'. Press Start automatic updates to check both cars.':
++        'Select a race or enter its full event ID below. COTA EC event ID is 627.');
++    }
++  } catch(e){$('connectionState').textContent='CONNECTION ERROR';setMsg(e.message)}
++  finally{$('test').disabled=false}
++}
++async function refresh(){if(running||mode!=='live')return;running=true;const version=requestVersion,id=$('event').value;try{const d=await api('snapshot?eventId='+encodeURIComponent(id));if(version!==requestVersion)return;session=d.session;key='live:'+session.eventId+':'+session.sessionId;lastSuccess=now();lastError='';if(!session.simulation&&!session.practice){capture(session)}const rem=feedTime(session.remaining);$('remaining').value=rem==null?'':time(rem);$('flag').innerHTML='<strong>'+ (green(session.flag)?'Green':'Non-green / unknown')+'</strong>';$('connectionState').textContent='TIMING ACCESS OK';const cars=store.cars.map(c=>{
++ const row=own(c);
++ return '#'+c.number+' '+(!row?'missing from feed':row.stale?'stale':(row.class||'class unavailable')+' · '+pos(row.classPosition));
++});
++setMsg('Event '+session.eventId+' · '+session.cars.length+' cars · '+cars.join(' / ')+' · '+(liveFresh()?'Green flag':'Strategy paused. Check flag, session type and timing age.'));}catch(e){if(version===requestVersion){lastError=e.message;setMsg(e.message+' · Strategy paused.');$('connectionState').textContent='TIMING ERROR'}}finally{running=false;render()}}
+ function stopLive(){requestVersion++;clearInterval(timer);timer=null;session=null;lastError='';lastSuccess=0;$('remaining').disabled=false;$('flag').innerHTML='<select id="manualFlag"><option value="green">Green</option><option value="yellow">Yellow / unknown</option></select>'}
+ function restoreDemo(){if(mode==='demo'){for(const [n,s] of Object.entries(store.demoPrior||{}))store.settings[n]=s;delete store.demoPrior;delete store.sessions.demo; $('manualFieldSize').value=store.manualFieldSize||'';save()}}
+ function manual(){restoreDemo();stopLive();mode='manual';key='manual';$('remaining').value=store.manualRemaining||'';setMsg('Manual mode · enter field and fuel estimates.');render()}
+-$('test').onclick=loadEvents;$('live').onclick=()=>{if(!$('event').value){setMsg('Select a live event first.');return}restoreDemo();stopLive();mode='live';$('remaining').disabled=true;refresh();timer=setInterval(refresh,10000);render()};$('event').onchange=()=>{if(mode==='live')manual()};$('manual').onclick=manual;
++$('directEvent').onclick=()=>{
++  const id=$('eventIdInput').value.trim();
++  if(!/^[1-9][0-9]{0,9}$/.test(id)){setMsg('Enter a complete numeric Red Mist event ID.');return}
++  if(!Array.from($('event').options).some(o=>o.value===id))$('event').add(new Option('Event ID '+id,id));
++  $('event').value=id;
++  $('live').click();
++};
++$('test').onclick=loadEvents;$('live').onclick=()=>{if(!$('event').value){setMsg('Select a live event first.');return}restoreDemo();stopLive();mode='live';$('remaining').value='';$('remaining').disabled=true;setMsg('Connecting to event '+$('event').value+'…');refresh();timer=setInterval(refresh,10000);render()};$('event').onchange=()=>{if(mode==='live')manual()};$('manual').onclick=manual;
+ $('saveSecret').onclick=async()=>{const secret=$('secret').value;$('secret').value='';if(!secret){setMsg('Enter your Client Secret.');return}try{$('saveSecret').disabled=true;const d=await api('configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({secret})});setMsg('Saved securely. Credentials accepted; '+d.liveEventCount+' events.');await status();await loadEvents()}catch(e){setMsg(e.message);$('saveSecret').disabled=false}};
+ $('deleteSecret').onclick=async()=>{if(!confirm('Remove the saved Red Mist credential?'))return;try{await api('configure',{method:'DELETE'});manual();await status();setMsg('Credential removed.')}catch(e){setMsg(e.message)}};
+ $('rules').value=store.rules;$('rules').onchange=()=>{store.rules=$('rules').value;for(const c of store.cars)if(store.rules!=='Custom')settings(c).minimum='05:00';save();render()};
+ $('manualFieldSize').value=store.manualFieldSize||'';$('manualFieldSize').onchange=()=>{if(mode==='manual')store.manualFieldSize=$('manualFieldSize').value;save();render()};$('remaining').value=store.manualRemaining||'';$('remaining').onchange=()=>{if(mode==='manual')store.manualRemaining=$('remaining').value;save();render()};
+-$('flag').onchange=render;$('backupNo').value=store.backup.number;$('backupModel').value=store.backup.model;function backup(i){const number=$('backupNo').value.trim(),model=$('backupModel').value.trim();if(!number||!model||store.cars.some(c=>c.number===number)){setMsg('Enter a unique backup number and model.');return}store.backup={number,model};store.cars[i]={number,model,color:baseCars[i].color};save();render()}$('backup310').onclick=()=>backup(0);$('backup311').onclick=()=>backup(1);$('restoreCars').onclick=()=>{store.cars=baseCars;save();render()};
++$('flag').onchange=render;$('backupNo').value=store.backup.number;$('backupModel').value=store.backup.model;function backup(i){const number=$('backupNo').value.trim(),model=$('backupModel').value.trim();if(!number||!model||store.cars.some(c=>c.number===number)){setMsg('Enter a unique backup number and model.');return}store.backup={number,model};store.cars[i]={number,model,color:baseCars[i].color};save();render()}$('backup317').onclick=()=>backup(0);$('backup311').onclick=()=>backup(1);$('restoreCars').onclick=()=>{store.cars=baseCars.map(c=>({...c}));save();render()};
+ $('demo').onclick=()=>{if(mode==='demo')return;if(mode==='live')stopLive();mode='demo';$('manualFieldSize').value=25;key='demo';store.sessions.demo={laps:{},pit:{},state:{},flags:[],stints:[],active:{},fuel:[],manual:[]};const prior={};store.cars.forEach((c,i)=>{prior[c.number]={...settings(c)};Object.assign(settings(c),{position:String(i?14:10),classPosition:String(i?6:4),laps:'32',pace:i?'02:39.000':'02:35.000',fuel:'35:00'})});store.demoPrior=prior;for(let i=1;i<=25;i++){if(i===10||i===14)continue;const r={id:'demo'+i,number:'D'+i,team:'Demo rival '+i,overall:i,classPosition:i,laps:32,lastLap:time(150+i%11)};store.cars.forEach(c=>r['gap'+c.number]=time((i-Number(settings(c).position))*24));data().manual.push(r)}$('remaining').value='02:20:00';setMsg('Illustrative simulation only · not real race data.');render()};
+ $('clearDemo').onclick=manual;
+ $('addRival').onclick=()=>{if(mode==='live')return;data().manual.push({id:crypto.randomUUID(),number:'',team:'',overall:null,classPosition:null,laps:null,lastLap:''});save();renderTiming()};
+diff --git a/web/core.js b/web/core.js
+index e78edb8..1874f3f 100644
+--- a/web/core.js
++++ b/web/core.js
+@@ -14,3 +14,32 @@ export function predict({own,rivals,settings,remaining,ready,pace,scope}){
+  function scenario(minutes){const laps=Math.ceil(minutes*60/pace);if(laps>latest||latest<0)return {laps,valid:false};let p=1,low=1,high=1,known=0;for(const r of rivals){let g=r.gap;if(!r[rank]||!Number.isFinite(g)||!(r.pace>0)||r.inPit){p+=r[rank]<own[rank]?1:0;high++;continue}known++;let base=g+laps*(r.pace-pace)-loss;let shift=0;const next=r.nextPit,at=own.laps+laps+stop/pace;if(Number.isFinite(next)&&r.pitLoss>0&&next<=at)shift=r.pitLoss;const center=base+shift;p+=center<0?1:0;const uncertain=Number.isFinite(next)&&Math.abs(next-at)<=2?r.pitLoss:0;low+=center+uncertain<0?1:0;high+=center-uncertain<=0?1:0}return {valid:true,laps,at:own.laps+laps,wait:laps*pace,p,low,high,known,delta:own[rank]-p}}
+  const options=Array.from({length:7},(_,i)=>scenario(i*5));const best=options.filter(x=>x.valid).sort((a,b)=>a.p-b.p||a.laps-b.laps)[0];return {options,best,latest,stop,loss,reason:best?'':'No feasible pit window within entered fuel and race time.'}
+ }
++
++export function preferredEvent(events) {
++  const matches = events.filter(e => !e.simulation && String(e.id).endsWith('627')
++    && /rival\s*rampage/i.test(e.name)
++    && /\bcota\b|circuit of the americas/i.test(e.name+' '+(e.track||'')));
++  const ec = matches.filter(e => /\bEC\b/i.test(e.name));
++  if (ec.length === 1) return ec[0];
++  return matches.length === 1 ? matches[0] : null;
++}
++
++export function migrateTeam(store) {
++  if (store.teamRevision >= 2) return store;
++  const red = store.cars.find(c => c.number === '310' && /370z/i.test(c.model));
++  if (red && !store.cars.some(c => c.number === '317')) {
++    red.number = '317';
++    if (store.settings['310'] && !store.settings['317']) {
++      store.settings['317'] = {...store.settings['310']};
++    }
++    for (const rival of store.sessions?.manual?.manual || []) {
++      if (rival.gap310 != null) rival.gap317 ??= rival.gap310;
++    }
++  }
++  // Keep recorded laps and completed stints keyed to their original numbers.
++  for (const number of ['317','311']) {
++    if (store.settings[number]) store.settings[number].scope = 'class';
++  }
++  store.teamRevision = 2;
++  return store;
++}
+diff --git a/web/index.html b/web/index.html
+index a1b86ff..33d4e55 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -1,8 +1,8 @@
+ <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101820"><title>Plan Z Pitwall</title><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon.png"><link rel="stylesheet" href="style.css"></head><body><header><div class="brand"><img src="team-logo.webp" alt="Plan Z Motorsports"><div><h1>PLAN Z <span>PITWALL</span></h1><div class="sub">Endurance race engineering</div></div></div><div class="session-head"><strong id="sessionTitle">No live session</strong><div class="head-badges"><a id="grafanaLink" class="badge link-badge" href="#" target="_blank" rel="noopener noreferrer" hidden>Live Telemetry (Grafana) ↗</a><span id="mode" class="badge">MANUAL</span></div></div></header>
+-<main><section id="connection" class="panel connection"><div class="section-heading"><h2>Race control</h2><span id="connectionState" class="badge">Checking connection</span></div><div class="connect-grid"><label>Live event<select id="event"><option value="">Select event</option></select></label><label>Rule profile<select id="rules"><option>ChampCar</option><option>Lucky Dog</option><option>Custom</option></select></label><label>Track status <span id="flag"><select id="manualFlag"><option value="green">Green</option><option value="yellow">Yellow / unknown</option></select></span></label><label>Race time remaining<input id="remaining" placeholder="HH:MM:SS"></label></div><div class="actions"><button id="test">Test connection / load events</button><button class="primary" id="live">Start automatic updates</button><button id="manual">Manual mode</button><button id="demo">Load demo</button><button id="clearDemo" hidden>Clear demo</button><label id="fieldSizeLabel">Manual field size<input id="manualFieldSize" type="number" min="2" placeholder="Enter total"></label></div><p id="message" class="muted" role="status">Red Mist timing refreshes every 10 seconds when connected.</p><details id="secretDetails"><summary>Secure setup · Red Mist Client Secret</summary><p>Client ID: <b>api-planz</b>. The secret is submitted only to the private server, stored encrypted and never shown again.</p><div class="actions"><input id="secret" type="password" placeholder="Client Secret" autocomplete="off" aria-label="Red Mist Client Secret"><button id="saveSecret">Save securely</button><button id="deleteSecret">Remove saved credential</button></div></details></section>
++<main><section id="connection" class="panel connection"><div class="section-heading"><h2>Race control</h2><span id="connectionState" class="badge">Checking connection</span></div><div class="connect-grid"><label>Live event<select id="event"><option value="">Select event</option></select></label><label>Rule profile<select id="rules"><option>ChampCar</option><option>Lucky Dog</option><option>Custom</option></select></label><label>Track status <span id="flag"><select id="manualFlag"><option value="green">Green</option><option value="yellow">Yellow / unknown</option></select></span></label><label>Race time remaining<input id="remaining" placeholder="HH:MM:SS"></label></div><div class="actions"><button id="test">Test connection / load events</button><button class="primary" id="live">Start automatic updates</button><button id="manual">Manual mode</button><button id="demo">Load demo</button><button id="clearDemo" hidden>Clear demo</button><label id="fieldSizeLabel">Manual field size<input id="manualFieldSize" type="number" min="2" placeholder="Enter total"></label></div><p id="message" class="muted" role="status">Red Mist timing refreshes every 10 seconds when connected.</p><details><summary>Connect by Red Mist event ID</summary><div class="actions"><label>Full event ID<input id="eventIdInput" inputmode="numeric" placeholder="627"></label><button id="directEvent">Connect to event ID</button></div></details><details id="secretDetails"><summary>Secure setup · Red Mist Client Secret</summary><p>Client ID: <b>api-planz</b>. The secret is submitted only to the private server, stored encrypted and never shown again.</p><div class="actions"><input id="secret" type="password" placeholder="Client Secret" autocomplete="off" aria-label="Red Mist Client Secret"><button id="saveSecret">Save securely</button><button id="deleteSecret">Remove saved credential</button></div></details></section>
+ <section id="lapTimerPanel" class="panel" hidden><div class="section-heading"><h2>GPS Lap Timer (InfluxDB / Grafana)</h2><span id="ltState" class="badge">CHECKING</span></div><div class="actions"><label>Track mode<select id="ltTrack"><option value="auto">Auto-detect from GPS</option><option value="cota">Circuit of the Americas (COTA)</option><option value="barber">Barber Motorsports Park</option><option value="road_atlanta">Road Atlanta</option><option value="vir_full">VIR Full Course</option></select></label><button class="primary" id="ltStart">Start Lap Timer</button><button id="ltStop">Pause</button><button id="ltReset">Reset Session</button></div><p id="ltDetail" class="muted" role="status">Connects to race-lap-timer on plexserver.</p></section>
+ <nav aria-label="Dashboard sections"><button data-tab="strategy" class="active">Pit strategy</button><button data-tab="timing">Live timing</button><button data-tab="drivers">Driver performance</button><button data-tab="analytics">Race analytics</button></nav>
+-<section id="strategy" class="tab"><div class="car-grid" id="cars"></div><details class="panel"><summary>Team garage · backup car</summary><p>Configure the reserve car and substitute it for either active car. Only two cars are active at once.</p><div class="actions"><input id="backupNo" placeholder="Car number" aria-label="Backup car number"><input id="backupModel" placeholder="Car model" aria-label="Backup car model"><button id="backup310">Substitute for #310 slot</button><button id="backup311">Substitute for #311 slot</button><button id="restoreCars">Restore #310 / #311</button></div></details></section>
++<section id="strategy" class="tab"><div class="car-grid" id="cars"></div><details class="panel"><summary>Team garage · backup car</summary><p>Configure the reserve car and substitute it for either active car. Only two cars are active at once.</p><div class="actions"><input id="backupNo" placeholder="Car number" aria-label="Backup car number"><input id="backupModel" placeholder="Car model" aria-label="Backup car model"><button id="backup317">Substitute for #317 slot</button><button id="backup311">Substitute for #311 slot</button><button id="restoreCars">Restore #317 / #311</button></div></details></section>
+ <section id="timing" class="tab" hidden><div class="panel"><div class="section-heading"><h2>Rival timing &amp; pit estimates</h2><span id="fieldCount" class="muted"></span></div><div class="actions"><select id="filter" aria-label="Filter rivals"><option value="all">All cars</option><option value="class">Same class as either team car</option><option value="near">Closest to either team car</option><option value="pit">In pits</option></select><button id="addRival">Add manual rival</button></div><div class="table-wrap" id="leaderboard"></div><p class="muted">Signed gap: + behind, − ahead. Lap-separated gaps are approximate. Pit history and predicted stops depend on available timing signals; unobserved stops are not assumed.</p></div></section>
+ <section id="drivers" class="tab" hidden><div class="panel"><div class="section-heading"><h2>Driver roster</h2></div><div class="actions"><input id="driverName" placeholder="Driver name" aria-label="Driver name"><button id="addDriver">Add driver</button></div><div id="roster"></div></div><div id="driverCards" class="car-grid"></div><div class="panel"><h2>Completed stints</h2><div id="stints" class="table-wrap"></div></div></section>
+ <section id="analytics" class="tab" hidden><div class="panel"><div class="section-heading"><h2>Race analytics</h2><button id="export">Export timing CSV</button></div><div class="actions"><label>Car<select id="analyticsCar"></select></label><label>Compare pace with<select id="compareCar"></select></label><label>Rolling clean-lap window<select id="rolling"><option>5</option><option>10</option><option>20</option></select></label></div><div id="analysisView"></div><p class="muted">History is recorded on this device while the dashboard is open. Polling can miss laps or pit transitions. Estimates are not official scoring or transponder logs.</p></div><div class="panel"><h2>Pit and flag history</h2><div id="history"></div></div><div class="panel"><h2>Fuel consumption log</h2><p class="muted">Enter fuel actually used over a measured stint, not tank capacity.</p><div class="actions"><label>Car<select id="fuelCar"></select></label><label>Fuel used (gal)<input id="fuelUsed" type="number" min="0" step=".01"></label><label>Track time (HH:MM:SS)<input id="fuelTrack" placeholder="01:30:00"></label><label>Laps<input id="fuelLaps" type="number" min="1"></label><button id="addFuel">Log consumption</button></div><div id="fuelHistory"></div></div></section>
+diff --git a/web/sw.js b/web/sw.js
+index ba65dd1..f0d8127 100644
+--- a/web/sw.js
++++ b/web/sw.js
+@@ -1 +1 @@
+-const CACHE='pitwall-v9';self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['./','./manifest.webmanifest','./icon.png','./icon512.png','./team-logo.webp','./app.js','./core.js','./style.css'])))});self.addEventListener('activate',e=>e.waitUntil(Promise.all([self.clients.claim(),caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))])));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/api/')||e.request.method!=='GET'||new URL(e.request.url).origin!==self.location.origin)return;e.respondWith(fetch(e.request).catch(()=>caches.match(e.request).then(r=>r||(e.request.mode==='navigate'?caches.match('./'):Response.error()))))});
++const CACHE='pitwall-v10';self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['./','./manifest.webmanifest','./icon.png','./icon512.png','./team-logo.webp','./app.js','./core.js','./style.css'])))});self.addEventListener('activate',e=>e.waitUntil(Promise.all([self.clients.claim(),caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))])));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/api/')||e.request.method!=='GET'||new URL(e.request.url).origin!==self.location.origin)return;e.respondWith(fetch(e.request).catch(()=>caches.match(e.request).then(r=>r||(e.request.mode==='navigate'?caches.match('./'):Response.error()))))});
+diff --git a/worker/index.js b/worker/index.js
+index d180fce..4cbe34d 100644
+--- a/worker/index.js
++++ b/worker/index.js
+@@ -58,17 +58,18 @@ export function decodeMessagePack(bytes){
+ }
+ const get=(o,i,...keys)=>Array.isArray(o)?o[i]:keys.reduce((a,k)=>a??o?.[k],undefined)??o?.[i];
+ const str=v=>typeof v==='string'?v:'';
+-const int=v=>Number.isInteger(v)?v:null;
++const int=v=>Number.isSafeInteger(v)?v:typeof v==='string'&&/^\d+$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):null;
++const carNo=v=>Number.isInteger(v)?String(v):str(v).trim().replace(/^#\s*/, '');
+ const bool=v=>v===true;
+ const nilNumber=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ export function normalize(s){
+  const cars=get(s,14,'carPositions','CarPositions'),entries=get(s,13,'eventEntries','EventEntries')||[];
+  if(!Array.isArray(cars)||cars.length>500)throw Error('Unexpected session car positions');
+- const names=new Map(entries.map(e=>[get(e,0,'no','number','Number'),str(get(e,2,'t','team','Team'))||str(get(e,1,'nm','name','Name'))]));
+- const normalized=cars.map(c=>{const g=(i,...k)=>get(c,i,...k);const number=str(g(2,'n','no','number','Number'));return {number,team:names.get(number)||'',class:str(g(4,'c','class','Class')),overall:int(g(20,'ovp','op','overallPosition','OverallPosition')),classPosition:int(g(21,'clp','cp','classPosition','ClassPosition')),laps:int(g(15,'llp','llc','lastLapCompleted','LastLapCompleted')),lastLap:str(g(14,'ltm','llt','lastLapTime','LastLapTime')),overallDifference:str(g(12,'od','overallDifference','OverallDifference')),classDifference:str(g(10,'cd','icd','inClassDifference','InClassDifference')),overallGap:str(g(11,'og','overallGap','OverallGap')),classGap:str(g(9,'cg','icg','inClassGap','InClassGap')),inPit:bool(g(34,'ip','iip','isInPit','IsInPit')),stale:bool(g(37,'st','isStale','IsStale')),pitLap:int(g(17,'lastLapPitted','LastLapPitted')),pitDurationMs:nilNumber(g(56,'pdm','pitDurationMs','PitDurationMs')),pitEntryTime:str(g(55,'pet','pitEntryTime','PitEntryTime')),driverName:str(g(44,'dn','driverName','DriverName')),pitCount:int(g(16,'psc','pitStopCount','PitStopCount')),lapIncludedPit:bool(g(35,'lip','lapIncludedPit','LapIncludedPit'))};}).filter(c=>c.number);
++ const names=new Map(entries.map(e=>[carNo(get(e,0,'no','number','Number')),{team:str(get(e,2,'t','team','Team'))||str(get(e,1,'nm','name','Name')),class:str(get(e,3,'c','class','Class'))}]));
++ const normalized=cars.map(c=>{const g=(i,...k)=>get(c,i,...k);const number=carNo(g(2,'n','no','number','Number'));return {number,team:names.get(number)?.team||'',class:str(g(4,'c','class','Class')).trim()||names.get(number)?.class?.trim()||'',overall:int(g(20,'ovp','op','overallPosition','OverallPosition')),classPosition:int(g(21,'clp','cp','classPosition','ClassPosition')),laps:int(g(15,'llp','llc','lastLapCompleted','LastLapCompleted')),lastLap:str(g(14,'ltm','llt','lastLapTime','LastLapTime')),overallDifference:str(g(12,'od','overallDifference','OverallDifference')),classDifference:str(g(10,'cd','icd','inClassDifference','InClassDifference')),overallGap:str(g(11,'og','overallGap','OverallGap')),classGap:str(g(9,'cg','icg','inClassGap','InClassGap')),inPit:bool(g(34,'ip','iip','isInPit','IsInPit')),stale:bool(g(37,'st','isStale','IsStale')),pitLap:int(g(17,'lastLapPitted','LastLapPitted')),pitDurationMs:nilNumber(g(56,'pdm','pitDurationMs','PitDurationMs')),pitEntryTime:str(g(55,'pet','pitEntryTime','PitEntryTime')),driverName:str(g(44,'dn','driverName','DriverName')),pitCount:int(g(16,'psc','pitStopCount','PitStopCount')),lapIncludedPit:bool(g(35,'lip','lapIncludedPit','LapIncludedPit'))};}).filter(c=>c.number);
+  return {eventId:int(get(s,0,'eventId','EventId')),eventName:str(get(s,1,'eventName','EventName')),sessionId:int(get(s,2,'sessionId','SessionId')),sessionName:str(get(s,3,'sessionName','SessionName')),remaining:str(get(s,5,'timeToGo','TimeToGo')),flag:get(s,15,'currentFlag','CurrentFlag'),live:bool(get(s,12,'isLive','IsLive')),practice:bool(get(s,8,'isPracticeQualifying','IsPracticeQualifying')),simulation:bool(get(s,30,'isSimulation','IsSimulation')),archived:bool(get(s,31,'isArchived','IsArchived')),updated:str(get(s,28,'lastUpdated','LastUpdated')),cars:normalized};
+ }
+-async function events(env){const r=await upstream(env,'LoadLiveEvents');const d=await r.json();if(!Array.isArray(d))throw Error('Unexpected live event list');return d.map(e=>({id:e.eid??e.eventId??e.EventId,name:e.en??e.eventName??e.EventName,organizer:e.on??e.organizationName??e.OrganizationName,track:e.t??e.trackName??e.TrackName,date:e.ed??e.eventDate??e.EventDate,simulation:e.sim===true})).filter(e=>Number.isInteger(e.id)&&typeof e.name==='string')}
++async function events(env){const r=await upstream(env,'LoadLiveEvents');const d=await r.json();if(!Array.isArray(d))throw Error('Unexpected live event list');return d.map(e=>({id:int(e.eid??e.eventId??e.EventId),name:e.en??e.eventName??e.EventName,organizer:e.on??e.organizationName??e.OrganizationName,track:e.t??e.trackName??e.TrackName,date:e.ed??e.eventDate??e.EventDate,simulation:e.sim===true})).filter(e=>Number.isInteger(e.id)&&typeof e.name==='string')}
+ export default {async fetch(req,env){
+  const u=new URL(req.url),path=u.pathname;
+  if(path.startsWith('/api/')){
+diff --git a/worker/index.test.js b/worker/index.test.js
+index fba3a7a..0cf207b 100644
+--- a/worker/index.test.js
++++ b/worker/index.test.js
+@@ -21,3 +21,7 @@ test('Swagger V2 compact JSON car fields map correctly; last pit lap is distinct
+  const s=normalize({eventId:99,sessionId:5,eventName:'Test',sessionName:'Race',isLive:true,lastUpdated:new Date().toISOString(),currentFlag:1,timeToGo:'01:00:00',eventEntries:[{no:'315',nm:'Pilot',t:'Plan Z',c:'EC'}],carPositions:[{n:'315',class:'EC',ovp:10,clp:2,llp:32,ltm:'00:02:35.000',lastLapPitted:9,cd:'1:03.500',cg:'10.000',od:'55.000',og:'10.500',ip:true,pdm:300000,psc:1}]});
+  assert.equal(s.cars[0].overall,10);assert.equal(s.cars[0].classPosition,2);assert.equal(s.cars[0].laps,32);assert.equal(s.cars[0].pitLap,9);assert.equal(s.cars[0].lastLap,'00:02:35.000');assert.equal(s.cars[0].classDifference,'1:03.500');assert.equal(s.cars[0].inPit,true);assert.equal(s.cars[0].team,'Plan Z')
+ });
++test('EC entries resolve formatted and numeric car numbers and string IDs',()=>{
++ const s=normalize({eventId:'627',sessionId:'8',eventEntries:[{no:'317',t:'Plan Z',c:'EC'}],carPositions:[{n:317,clp:'2'},{n:' #311 ',c:'EC'}]});
++ assert.equal(s.eventId,627);assert.equal(s.cars[0].number,'317');assert.equal(s.cars[0].class,'EC');assert.equal(s.cars[0].classPosition,2);assert.equal(s.cars[1].number,'311');
++});
+diff --git a/worker/strategy.test.js b/worker/strategy.test.js
+index a99a9db..f1b8e8c 100644
+--- a/worker/strategy.test.js
++++ b/worker/strategy.test.js
+@@ -4,3 +4,18 @@ const setup={fuel:'35:00',reserve:'05:00',actual:'05:00',minimum:'05:00',bypass:
+ test('independent strategy and waits; no driver constraint',()=>{const a={own:{overall:2,laps:32},rivals:[{overall:1,gap:-40,pace:155},{overall:3,gap:60,pace:155}],settings:setup,remaining:7200,ready:true,pace:155,scope:'overall'};const out=predict(a);assert.equal(out.loss,275);assert.equal(out.options.length,7);assert.equal(out.options[0].p,3);assert.equal(out.options[1].laps,2);assert.equal(out.options[6].valid,false);const b=predict({...a,settings:{...setup,type:'driver',actual:'01:00'}});assert.equal(b.loss,35);assert.equal(b.options[0].p,2);assert.equal(out.loss,275)});
+ test('unknown rival widens range and stale status pauses',()=>{const a={own:{overall:1,laps:12},rivals:[{overall:2,gap:null,pace:null}],settings:setup,remaining:3600,ready:true,pace:150,scope:'overall'};const out=predict(a);assert.equal(out.options[0].low,1);assert.equal(out.options[0].high,2);assert.ok(predict({...a,ready:false}).reason)});
+ test('cross-lap gap direction',()=>{assert.equal(gap({number:'310',overall:2,laps:10},{number:'3',overall:3,laps:9},'overall',150),150)});
++
++import {preferredEvent,migrateTeam} from '../web/core.js';
++test('prefers COTA EC 627 and refuses ambiguous or simulated matches',()=>{
++ const race={id:627,name:'BFGoodrich Rival Rampage at COTA EC Class'};
++ assert.equal(preferredEvent([race,{id:1627,name:'Other race'}]),race);
++ assert.equal(preferredEvent([{...race,simulation:true}]),null);
++ assert.equal(preferredEvent([race,{...race,id:2627}]),null);
++});
++test('migrates old shared settings once and preserves race history',()=>{
++ const state={cars:[{number:'310',model:'Red Nissan 370Z'},{number:'311'}],settings:{310:{fuel:'35:00'},311:{fuel:'45:00'}},sessions:{old:{laps:{310:[1]}}}};
++ migrateTeam(state);
++ assert.equal(state.cars[0].number,'317');assert.equal(state.settings[317].fuel,'35:00');
++ assert.equal(state.settings[311].scope,'class');assert.deepEqual(state.sessions.old.laps[310],[1]);
++ state.settings[311].scope='overall';assert.equal(migrateTeam(state).settings[311].scope,'overall');
++});

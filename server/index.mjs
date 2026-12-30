@@ -149,14 +149,14 @@ function createRedMistClient({ clientId, clientSecret, fetchImpl = globalThis.fe
     if (!Array.isArray(d)) throw new ApiError(502, 'Unexpected live event list.');
     return d
       .map((e) => ({
-        id: e.eid ?? e.eventId ?? e.EventId,
+        id: Number(e.eid ?? e.eventId ?? e.EventId),
         name: e.en ?? e.eventName ?? e.EventName,
         organizer: e.on ?? e.organizationName ?? e.OrganizationName,
         track: e.t ?? e.trackName ?? e.TrackName,
         date: e.ed ?? e.eventDate ?? e.EventDate,
         simulation: e.sim === true,
       }))
-      .filter((e) => Number.isInteger(e.id) && typeof e.name === 'string');
+      .filter((e) => Number.isSafeInteger(e.id) && e.id > 0 && typeof e.name === 'string');
   }
 
   async function loadSnapshot(eventId) {

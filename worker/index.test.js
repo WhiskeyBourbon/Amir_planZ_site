@@ -21,3 +21,7 @@ test('Swagger V2 compact JSON car fields map correctly; last pit lap is distinct
  const s=normalize({eventId:99,sessionId:5,eventName:'Test',sessionName:'Race',isLive:true,lastUpdated:new Date().toISOString(),currentFlag:1,timeToGo:'01:00:00',eventEntries:[{no:'315',nm:'Pilot',t:'Plan Z',c:'EC'}],carPositions:[{n:'315',class:'EC',ovp:10,clp:2,llp:32,ltm:'00:02:35.000',lastLapPitted:9,cd:'1:03.500',cg:'10.000',od:'55.000',og:'10.500',ip:true,pdm:300000,psc:1}]});
  assert.equal(s.cars[0].overall,10);assert.equal(s.cars[0].classPosition,2);assert.equal(s.cars[0].laps,32);assert.equal(s.cars[0].pitLap,9);assert.equal(s.cars[0].lastLap,'00:02:35.000');assert.equal(s.cars[0].classDifference,'1:03.500');assert.equal(s.cars[0].inPit,true);assert.equal(s.cars[0].team,'Plan Z')
 });
+test('EC entries resolve formatted and numeric car numbers and string IDs',()=>{
+ const s=normalize({eventId:'627',sessionId:'8',eventEntries:[{no:'317',t:'Plan Z',c:'EC'}],carPositions:[{n:317,clp:'2'},{n:' #311 ',c:'EC'}]});
+ assert.equal(s.eventId,627);assert.equal(s.cars[0].number,'317');assert.equal(s.cars[0].class,'EC');assert.equal(s.cars[0].classPosition,2);assert.equal(s.cars[1].number,'311');
+});

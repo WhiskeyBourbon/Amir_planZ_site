@@ -14,3 +14,32 @@ export function predict({own,rivals,settings,remaining,ready,pace,scope}){
  function scenario(minutes){const laps=Math.ceil(minutes*60/pace);if(laps>latest||latest<0)return {laps,valid:false};let p=1,low=1,high=1,known=0;for(const r of rivals){let g=r.gap;if(!r[rank]||!Number.isFinite(g)||!(r.pace>0)||r.inPit){p+=r[rank]<own[rank]?1:0;high++;continue}known++;let base=g+laps*(r.pace-pace)-loss;let shift=0;const next=r.nextPit,at=own.laps+laps+stop/pace;if(Number.isFinite(next)&&r.pitLoss>0&&next<=at)shift=r.pitLoss;const center=base+shift;p+=center<0?1:0;const uncertain=Number.isFinite(next)&&Math.abs(next-at)<=2?r.pitLoss:0;low+=center+uncertain<0?1:0;high+=center-uncertain<=0?1:0}return {valid:true,laps,at:own.laps+laps,wait:laps*pace,p,low,high,known,delta:own[rank]-p}}
  const options=Array.from({length:7},(_,i)=>scenario(i*5));const best=options.filter(x=>x.valid).sort((a,b)=>a.p-b.p||a.laps-b.laps)[0];return {options,best,latest,stop,loss,reason:best?'':'No feasible pit window within entered fuel and race time.'}
 }
+
+export function preferredEvent(events) {
+  const matches = events.filter(e => !e.simulation && String(e.id).endsWith('627')
+    && /rival\s*rampage/i.test(e.name)
+    && /\bcota\b|circuit of the americas/i.test(e.name+' '+(e.track||'')));
+  const ec = matches.filter(e => /\bEC\b/i.test(e.name));
+  if (ec.length === 1) return ec[0];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function migrateTeam(store) {
+  if (store.teamRevision >= 2) return store;
+  const red = store.cars.find(c => c.number === '310' && /370z/i.test(c.model));
+  if (red && !store.cars.some(c => c.number === '317')) {
+    red.number = '317';
+    if (store.settings['310'] && !store.settings['317']) {
+      store.settings['317'] = {...store.settings['310']};
+    }
+    for (const rival of store.sessions?.manual?.manual || []) {
+      if (rival.gap310 != null) rival.gap317 ??= rival.gap310;
+    }
+  }
+  // Keep recorded laps and completed stints keyed to their original numbers.
+  for (const number of ['317','311']) {
+    if (store.settings[number]) store.settings[number].scope = 'class';
+  }
+  store.teamRevision = 2;
+  return store;
+}
